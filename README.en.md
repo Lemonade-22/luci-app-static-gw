@@ -89,7 +89,7 @@ Then refresh LuCI (or `luci-reload`).
    - MAC (single unicast, hints from seen hosts).
    - Fixed IPv4 (must be in LAN subnet).
    - Gateway: "Inherit system" or enter custom IPv4 (must be in subnet).
-   - "Also send as DNS" (only visible with custom gateway).
+   - "Custom DNS" switch + "DNS server": independent of the gateway, so set the gateway alone, the DNS alone, or both (empty DNS means the gateway address).
    - Lease time (empty = inherit pool).
 5. **Save** in the modal only stages the change. Click **Save & Apply** on the page to commit.
 6. On the client: release/renew DHCP (or reconnect). Static-IP clients are unaffected.
