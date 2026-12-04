@@ -192,13 +192,13 @@ function isNetworkOrBroadcast(ip, net, mask) {
 }
 
 function tagNameFor(gw, dns) {
-	let name = TAG_PREFIX + String(gw).replace(/\./g, '_');
-	if (dns) {
-		// `_dns` when the DNS server is the gateway itself (the common case),
-		// otherwise encode the distinct server so the tag stays reusable.
-		name += (dns === gw) ? '_dns' : '_dns_' + String(dns).replace(/\./g, '_');
-	}
-	return name;
+	// Gateway and DNS are independent: either one may be absent. `_dns` is used
+	// when the DNS server is the gateway itself (the common case), otherwise the
+	// distinct server address is encoded so the tag stays reusable.
+	const parts = [];
+	if (gw) parts.push(String(gw).replace(/\./g, '_'));
+	if (dns) parts.push((gw && dns === gw) ? 'dns' : 'dns_' + String(dns).replace(/\./g, '_'));
+	return TAG_PREFIX + parts.join('_');
 }
 
 function isManagedTag(t) {
@@ -220,22 +220,32 @@ function getManagedGatewayFromHost(sid) {
 		if (isManagedTag(t)) {
 			const opts = L.toArray(t.dhcp_option).map(String);
 			const o3 = opts.find(o => o.match(/^3,/));
-			if (o3) {
-				managedGw = o3.split(',')[1];
-				const o6 = opts.find(o => o.match(/^6,/));
-				dns = o6 ? o6.split(',')[1] : null;
-			}
+			if (o3) managedGw = o3.split(',')[1];
+			// Option 6 does not depend on option 3: a DNS-only binding has a
+			// managed tag carrying just `6,<addr>`.
+			const o6 = opts.find(o => o.match(/^6,/));
+			if (o6) dns = o6.split(',')[1];
 		} else {
 			hasThirdParty = true;
 		}
 	}
-	if (managedGw) return { mode: 'custom', gw: managedGw, dns: dns };
+	if (managedGw || dns) return { mode: 'custom', gw: managedGw, dns: dns };
 	if (hasThirdParty) return { mode: 'other' };
 	return { mode: 'inherit' };
 }
 
+// Option 3 and option 6 share one managed tag but are otherwise independent: a
+// binding may override only the gateway, only the DNS server, or both.
+function managedTagOptions(gw, dns) {
+	const opts = [];
+	if (gw) opts.push('3,' + gw);
+	if (dns) opts.push('6,' + dns);
+	return opts;
+}
+
 function findReusableTag(gw, dns) {
-	const want = dns ? ['3,' + gw, '6,' + dns] : ['3,' + gw];
+	const want = managedTagOptions(gw, dns);
+	if (want.length === 0) return null;
 	for (const t of uci.sections('dhcp', 'tag')) {
 		if (!isManagedTag(t)) continue;
 		if (t.force || t.match_tag || t.networkid || t.instance) continue;
@@ -260,8 +270,22 @@ function ensureManagedTag(gw, dns) {
 
 	uci.add('dhcp', 'tag', name);
 	uci.set('dhcp', name, MANAGED_MARK, '1');
-	uci.set('dhcp', name, 'dhcp_option', dns ? ['3,' + gw, '6,' + dns] : ['3,' + gw]);
+	uci.set('dhcp', name, 'dhcp_option', managedTagOptions(gw, dns));
 	return name;
+}
+
+// Both option 3 and option 6 live in the same managed tag, so every writer
+// derives the full pair from the current dialog state. Deriving it twice (from
+// __gw and from __gw_dns) is harmless: both produce the same tag.
+function readHostOptions(section, section_id) {
+	const gwVal = section.formvalue(section_id, '__gw');
+	const gw = (gwVal && String(gwVal).trim()) ? String(gwVal).trim() : null;
+	let dns = null;
+	if (section.formvalue(section_id, '__gw_dns') === '1') {
+		const typed = String(section.formvalue(section_id, '__dns') || '').trim();
+		dns = typed || gw; // empty means "use the gateway address"
+	}
+	return { gw: gw, dns: dns };
 }
 
 function setHostGateway(sid, gw, dns) {
@@ -271,7 +295,7 @@ function setHostGateway(sid, gw, dns) {
 		return t && !isManagedTag(t);
 	});
 
-	if (gw) {
+	if (gw || dns) {
 		other.push(ensureManagedTag(gw, dns));
 	}
 
@@ -580,23 +604,26 @@ return view.extend({
 		o.textvalue = function(section_id) {
 			if (!hostIsEditable(section_id)) return _t('由其他规则决定');
 			const info = getManagedGatewayFromHost(section_id);
-			if (info.mode === 'custom') return info.gw + (info.dns ? ' + DNS' : '');
+			if (info.mode === 'custom') {
+				// A DNS-only binding has no gateway of its own, it still inherits
+				// the system one.
+				const base = info.gw || _t('继承系统');
+				return info.dns ? base + ' + DNS' : base;
+			}
 			if (info.mode === 'other') return _t('由其他规则决定');
 			return _t('继承系统');
 		};
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
-			return (info.mode === 'custom') ? info.gw : '';
+			return (info.mode === 'custom' && info.gw) ? info.gw : '';
 		};
 		o.write = function(section_id, value) {
 			if (!hostIsEditable(section_id)) return;
 			const gw = (value && String(value).trim()) ? String(value).trim() : null;
-			let dns = null;
-			if (gw && this.section.formvalue(section_id, '__gw_dns') === '1') {
-				const typed = String(this.section.formvalue(section_id, '__dns') || '').trim();
-				dns = typed || gw; // empty means "use the gateway address"
-			}
-			setHostGateway(section_id, gw, dns);
+			// DNS is independent of the gateway: it can be set on a binding that
+			// still inherits the system gateway.
+			const cur = readHostOptions(this.section, section_id);
+			setHostGateway(section_id, gw, cur.dns);
 		};
 		o.remove = function(section_id) {
 			if (!hostIsEditable(section_id)) return;
@@ -620,9 +647,21 @@ return view.extend({
 		o = s.option(form.Flag, '__gw_dns', _t('自定义 DNS'));
 		o.modalonly = true;
 		o.default = '0';
-		o.depends('__gw', '', true); // only meaningful together with a gateway
+		// Gateway and DNS are two independent, optional fields. `depends()` takes
+		// no "negate" argument, so `depends('__gw', '', true)` was read as "show
+		// while the gateway field is empty" - it hid this switch exactly when a
+		// gateway had been entered, which made a custom DNS unreachable.
 		o.description = _t('仅为该客户端下发 DNS 服务器（DHCP option 6）。');
-		o.write = function() {}; // handled in __gw.write
+		o.write = function(section_id) {
+			if (!hostIsEditable(section_id)) return;
+			const cur = readHostOptions(this.section, section_id);
+			setHostGateway(section_id, cur.gw, cur.dns);
+		};
+		o.remove = function(section_id) {
+			if (!hostIsEditable(section_id)) return;
+			const cur = readHostOptions(this.section, section_id);
+			setHostGateway(section_id, cur.gw, cur.dns);
+		};
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
 			return (info.mode === 'custom' && info.dns) ? '1' : '0';
@@ -638,7 +677,7 @@ return view.extend({
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
 			if (info.mode !== 'custom' || !info.dns) return '';
-			return (info.dns === info.gw) ? '' : info.dns;
+			return (info.gw && info.dns === info.gw) ? '' : info.dns;
 		};
 		o.write = function() {}; // handled in __gw.write
 		o.validate = function(section_id, value) {

@@ -15,7 +15,7 @@ OpenWrt / ImmortalWrt 的 LuCI 插件：给单台设备绑定固定 IPv4，并�
   - 单个单播 MAC，自动规范成小写冒号格式
   - IPv4 必须落在 LAN 子网内，且不能和路由器地址、其它绑定、活跃租约、所选网关冲突
   - 每台设备的网关（option 3）：留空表示继承系统网关，填写则必须在 LAN 子网内
-  - 只有设置了自定义网关，才会出现「同时作为 DNS 下发」（option 6）
+  - DNS（option 6）与网关互相独立：可只设网关、只设 DNS，或两者都设
 - 与官方页面互通：新增条目会出现在「网络 → DHCP/DNS → 静态地址分配」；官方的高级条目（多 MAC、DUID、IPv6、`match_tag` 等）只读展示，绝不改写
 - 走 LuCI 标准的「保存并应用」流程，失败自动回滚
 - 简体中文为源语言；英文界面需另装 i18n 包（不装也能用，插件内置了从 `.po` 生成的兜底文案）
@@ -127,7 +127,7 @@ config host
 - 不修改接口的 DHCP 选项、IPv6、RA、防火墙和策略路由
 - 高级 host 记录（多 MAC、DUID、IPv6、`ip=ignore`、`match_tag`、`networkid`、`instance`、禁用状态等）只读，请到官方 DHCP 页面修改
 - 影响 option 3 / 6 的第三方 tag 会显示为「由其它规则决定」
-- tag 复用：只复用完全匹配的受管 tag（`lsgw_managed=1`、单个 option 3、可选的单个 option 6）；重名会加数字后缀
+- tag 复用：只复用完全匹配的受管 tag（`lsgw_managed=1`，option 3 与 option 6 各至多一条、至少一条）；重名会加数字后缀
 - 不会自动清理没被引用的受管 tag（无害，以后还能复用）
 - 手动配置静态 IP 的客户端完全忽略 DHCP 下发的网关
 - 如果存在 `option 121`（无类别静态路由），客户端路由行为可能不同

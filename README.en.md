@@ -15,7 +15,7 @@ LuCI application for per-host static IPv4 binding with optional custom gateway (
   - Single unicast MAC (normalized to lowercase colon format).
   - IPv4 inside the LAN subnet, not conflicting with router IP, other bindings, active leases (best-effort), or the chosen gateway.
   - **Per-host gateway** (DHCP option 3): leave empty to inherit the system gateway, or enter an address in the LAN subnet.
-  - Optional "also send as DNS" (option 6) only when a custom gateway is set.
+  - Gateway (option 3) and DNS (option 6) are independent: either can be set alone, or both together.
 - Official page interoperability: new entries appear in "Network → DHCP/DNS → Static Leases"; official advanced entries (multi-MAC, DUID, IPv6, match_tag, etc.) are shown read-only and are never written.
 - Standard LuCI save & apply flow with rollback.
 - Simplified Chinese (source language) + English (install the separate i18n package; English also works without it via a built-in fallback generated from the `.po` file).
@@ -130,7 +130,7 @@ config host
 - No modification of interface DHCP options, IPv6, RA, firewall, or policy routing.
 - Advanced host records (multi-MAC, DUID, IPv6, `ip=ignore`, `match_tag`, `networkid`, `instance`, disabled, etc.) are read-only; edit them on the official DHCP page.
 - Third-party tags that affect option 3/6 are reported as "decided by other rules".
-- Tag reuse: only exact-matching managed tags (`lsgw_managed=1`, single option 3, optional single option 6) are reused. Name collisions get numeric suffixes.
+- Tag reuse: only exact-matching managed tags (`lsgw_managed=1`, at least one and at most one each of option 3 / option 6) are reused. Name collisions get numeric suffixes.
 - No automatic cleanup of unreferenced managed tags (harmless; they can be reused later).
 - Hand-configured static IP clients ignore DHCP gateway entirely.
 - If `option 121` (classless static routes) is present, client routing behavior may differ.
