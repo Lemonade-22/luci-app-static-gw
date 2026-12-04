@@ -627,7 +627,10 @@ return view.extend({
 		};
 		o.remove = function(section_id) {
 			if (!hostIsEditable(section_id)) return;
-			setHostGateway(section_id, null, null);
+			// Clearing the gateway must keep a custom DNS: read the DNS back from the
+			// form so only the gateway half of the managed tag is dropped.
+			const cur = readHostOptions(this.section, section_id);
+			setHostGateway(section_id, null, cur.dns);
 		};
 		o.validate = function(section_id, value) {
 			if (!value) return true; // inherit
