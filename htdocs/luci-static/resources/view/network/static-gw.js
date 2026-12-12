@@ -21,6 +21,7 @@ const APP_VERSION = '1.1.3';
 // map from it. LuCI's per-app i18n domain is not guaranteed to be loaded for
 // a standalone app, so translate locally when the browser asks for English.
 const EN_MAP = {
+	"新增 DNS 服务器": "Add a DNS server",
 	"/etc/config/network 中未找到 LAN 接口": "LAN interface not found in /etc/config/network",
 	"1 小时": "1 hour",
 	"12 小时": "12 hours",
@@ -83,7 +84,7 @@ const EN_MAP = {
 	"网关必须在 LAN 子网内": "Gateway must be inside the LAN subnet",
 	"自定义 DNS": "Custom DNS",
 	"设为静态": "Make static",
-	"该客户端使用的 DNS 服务器 IPv4 地址，可填多个，用逗号或空格分隔（如 192.168.2.253,192.168.2.254）。留空则使用上方的网关地址；已设置时会显示实际下发的全部地址。": "IPv4 address(es) of the DNS server for this client. Several addresses may be given, separated by commas or spaces (e.g. 192.168.2.253,192.168.2.254). Leave empty to use the gateway address above; a configured list is shown as sent.",
+	"该客户端使用的 DNS 服务器 IPv4 地址。点右侧 + 可添加多个，每个地址占一行。留空则使用上方的网关地址；已设置时逐条显示实际下发的地址。": "IPv4 address(es) of the DNS server for this client. Use + to add more, one address per row. Leave empty to use the gateway address above; a configured list is shown as sent.",
 	"该租约没有可用的 MAC 地址。": "This lease has no usable MAC address.",
 	"该设备已有静态绑定。": "This device already has a static binding.",
 	"需要有效的 MAC 地址": "Expecting a valid MAC address",
@@ -222,14 +223,20 @@ function tagHasOption(t, code, value) {
 // DHCP option 6 may carry several servers: "6,192.168.2.253,192.168.2.254".
 // This app used to keep only the first one, so opening a binding that had two
 // DNS servers showed a single address and the rest was dropped on the next save.
+// Accepts whatever the widget hands back: a comma/space separated string, or the
+// array that form.DynamicList returns (one entry per row). Always returns an
+// array, so callers never have to care which kind of field it came from.
 function parseDNSList(value) {
 	const out = [];
+	const parts = Array.isArray(value) ? value : [value];
 
-	String(value == null ? '' : value).split(/[\s,]+/).forEach(function(part) {
-		const addr = part.trim();
+	parts.forEach(function(item) {
+		String(item == null ? '' : item).split(/[\s,]+/).forEach(function(part) {
+			const addr = part.trim();
 
-		if (addr && out.indexOf(addr) === -1)
-			out.push(addr);
+			if (addr && out.indexOf(addr) === -1)
+				out.push(addr);
+		});
 	});
 
 	return out;
@@ -322,10 +329,11 @@ function readHostOptions(section, section_id) {
 	const gw = (gwVal && String(gwVal).trim()) ? String(gwVal).trim() : null;
 	let dns = [];
 	if (section.formvalue(section_id, '__gw_dns') === '1') {
-		const typed = String(section.formvalue(section_id, '__dns') || '').trim();
-		// Empty means "use the gateway address"; otherwise every address the
+		// The field is a DynamicList, so formvalue() gives an array of rows.
+		// No rows means "use the gateway address"; otherwise every address the
 		// user listed is sent in option 6.
-		dns = typed ? parseDNSList(typed) : (gw ? [gw] : []);
+		const typed = parseDNSList(section.formvalue(section_id, '__dns'));
+		dns = typed.length ? typed : (gw ? [gw] : []);
 	}
 	return { gw: gw, dns: dns };
 }
@@ -724,18 +732,22 @@ return view.extend({
 
 		// Dedicated DNS server address, shown as a separate block once the
 		// "Custom DNS" switch is on.
-		o = s.option(form.Value, '__dns', _t('DNS 服务器'));
+		// A list with a "+" per row, the same shape the LAN interface uses for its
+		// own DNS servers. Commas exist only in the serialised option 6 value.
+		o = s.option(form.DynamicList, '__dns', _t('DNS 服务器'));
 		o.modalonly = true;
 		o.depends('__gw_dns', '1');
-		o.placeholder = _t('与网关相同');
-		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址，可填多个，用逗号或空格分隔（如 192.168.2.253,192.168.2.254）。留空则使用上方的网关地址；已设置时会显示实际下发的全部地址。');
+		o.datatype = 'ipaddr';
+		o.placeholder = _t('新增 DNS 服务器');
+		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址。点右侧 + 可添加多个，每个地址占一行。留空则使用上方的网关地址；已设置时逐条显示实际下发的地址。');
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
-			if (info.mode !== 'custom' || !info.dns || !info.dns.length) return '';
-			// Show every address that is actually sent (DHCP option 6), not just the
-			// first one, and even when the only entry equals the gateway: hiding that
-			// case made a configured binding look like the DNS had never been saved.
-			return info.dns.join(',');
+			if (info.mode !== 'custom' || !info.dns || !info.dns.length) return [];
+			// A DynamicList wants one entry per row, so hand back the array that is
+			// actually sent in DHCP option 6 - every address, not just the first, and
+			// even when the only entry equals the gateway (hiding that made a
+			// configured binding look like the DNS had never been saved).
+			return info.dns;
 		};
 		o.write = function() {}; // handled in __gw.write
 		o.validate = function(section_id, value) {

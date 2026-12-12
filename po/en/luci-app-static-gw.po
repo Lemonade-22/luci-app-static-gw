@@ -60,8 +60,11 @@ msgstr "Address is outside the LAN subnet"
 msgid "地址当前已被另一台设备租用"
 msgstr "Address currently leased to another device"
 
-msgid "该客户端使用的 DNS 服务器 IPv4 地址，可填多个，用逗号或空格分隔（如 192.168.2.253,192.168.2.254）。留空则使用上方的网关地址；已设置时会显示实际下发的全部地址。"
-msgstr "IPv4 address(es) of the DNS server for this client. Several addresses may be given, separated by commas or spaces (e.g. 192.168.2.253,192.168.2.254). Leave empty to use the gateway address above; a configured list is shown as sent."
+msgid "该客户端使用的 DNS 服务器 IPv4 地址。点右侧 + 可添加多个，每个地址占一行。留空则使用上方的网关地址；已设置时逐条显示实际下发的地址。"
+msgstr "IPv4 address(es) of the DNS server for this client. Use + to add more, one address per row. Leave empty to use the gateway address above; a configured list is shown as sent."
+
+msgid "新增 DNS 服务器"
+msgstr "Add a DNS server"
 
 msgid "该设备已有静态绑定。"
 msgstr "This device already has a static binding."
