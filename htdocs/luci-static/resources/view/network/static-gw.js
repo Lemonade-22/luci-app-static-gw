@@ -83,7 +83,7 @@ const EN_MAP = {
 	"网关必须在 LAN 子网内": "Gateway must be inside the LAN subnet",
 	"自定义 DNS": "Custom DNS",
 	"设为静态": "Make static",
-	"该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址。": "IPv4 address of the DNS server for this client. Leave empty to use the gateway address above.",
+	"该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址；已设置时会显示实际下发的地址。": "IPv4 address of the DNS server for this client. Leave empty to use the gateway address above; a configured address is shown as sent.",
 	"该租约没有可用的 MAC 地址。": "This lease has no usable MAC address.",
 	"该设备已有静态绑定。": "This device already has a static binding.",
 	"需要有效的 MAC 地址": "Expecting a valid MAC address",
@@ -432,11 +432,21 @@ function getEffectiveDefaultGateway(topology) {
 	return topology.lanIp;
 }
 
+// dnsmasq falls back to start=100 / limit=150 when the section omits them.
+// A vendor config that only writes `limit` (no `start`) is perfectly valid and
+// the pool is still known, but the old code required both keys and reported
+// "pool not detected" for it.
+function poolNumber(value, fallback) {
+	if (value === undefined || value === null || String(value).trim() === '')
+		return fallback;
+	const n = parseInt(value, 10);
+	return isNaN(n) ? fallback : n;
+}
+
 function getDynamicPool(topology) {
-	if (!topology.ready || !topology.start || !topology.limit) return null;
-	const start = parseInt(topology.start);
-	const limit = parseInt(topology.limit);
-	if (isNaN(start) || isNaN(limit)) return null;
+	if (!topology.ready) return null;
+	const start = poolNumber(topology.start, 100);
+	const limit = poolNumber(topology.limit, 150);
 	const first = calculateNetwork(topology.lanIp, topology.lanMask);
 	if (!first) return null;
 	const base = validation.parseIPv4(first[0]);
@@ -676,11 +686,14 @@ return view.extend({
 		o.modalonly = true;
 		o.depends('__gw_dns', '1');
 		o.placeholder = _t('与网关相同');
-		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址。');
+		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址；已设置时会显示实际下发的地址。');
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
 			if (info.mode !== 'custom' || !info.dns) return '';
-			return (info.gw && info.dns === info.gw) ? '' : info.dns;
+			// Show the address that is actually sent (DHCP option 6), even when it
+			// happens to equal the gateway. Collapsing that case into an empty field
+			// made a configured binding look like the DNS had never been saved.
+			return info.dns;
 		};
 		o.write = function() {}; // handled in __gw.write
 		o.validate = function(section_id, value) {

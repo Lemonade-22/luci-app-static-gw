@@ -60,8 +60,8 @@ msgstr "Address is outside the LAN subnet"
 msgid "地址当前已被另一台设备租用"
 msgstr "Address currently leased to another device"
 
-msgid "该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址。"
-msgstr "IPv4 address of the DNS server for this client. Leave empty to use the gateway address above."
+msgid "该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址；已设置时会显示实际下发的地址。"
+msgstr "IPv4 address of the DNS server for this client. Leave empty to use the gateway address above; a configured address is shown as sent."
 
 msgid "该设备已有静态绑定。"
 msgstr "This device already has a static binding."
