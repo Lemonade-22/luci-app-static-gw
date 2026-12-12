@@ -83,7 +83,7 @@ const EN_MAP = {
 	"网关必须在 LAN 子网内": "Gateway must be inside the LAN subnet",
 	"自定义 DNS": "Custom DNS",
 	"设为静态": "Make static",
-	"该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址；已设置时会显示实际下发的地址。": "IPv4 address of the DNS server for this client. Leave empty to use the gateway address above; a configured address is shown as sent.",
+	"该客户端使用的 DNS 服务器 IPv4 地址，可填多个，用逗号或空格分隔（如 192.168.2.253,192.168.2.254）。留空则使用上方的网关地址；已设置时会显示实际下发的全部地址。": "IPv4 address(es) of the DNS server for this client. Several addresses may be given, separated by commas or spaces (e.g. 192.168.2.253,192.168.2.254). Leave empty to use the gateway address above; a configured list is shown as sent.",
 	"该租约没有可用的 MAC 地址。": "This lease has no usable MAC address.",
 	"该设备已有静态绑定。": "This device already has a static binding.",
 	"需要有效的 MAC 地址": "Expecting a valid MAC address",
@@ -193,11 +193,19 @@ function isNetworkOrBroadcast(ip, net, mask) {
 
 function tagNameFor(gw, dns) {
 	// Gateway and DNS are independent: either one may be absent. `_dns` is used
-	// when the DNS server is the gateway itself (the common case), otherwise the
-	// distinct server address is encoded so the tag stays reusable.
+	// when the only DNS server is the gateway itself (the common case), otherwise
+	// the server addresses are encoded so the tag stays reusable.
+	const list = parseDNSList(dns);
 	const parts = [];
-	if (gw) parts.push(String(gw).replace(/\./g, '_'));
-	if (dns) parts.push((gw && dns === gw) ? 'dns' : 'dns_' + String(dns).replace(/\./g, '_'));
+
+	if (gw)
+		parts.push(String(gw).replace(/\./g, '_'));
+
+	if (list.length)
+		parts.push((gw && list.length === 1 && list[0] === gw)
+			? 'dns'
+			: 'dns_' + list.join('_').replace(/\./g, '_'));
+
 	return TAG_PREFIX + parts.join('_');
 }
 
@@ -211,9 +219,37 @@ function tagHasOption(t, code, value) {
 	return opts.some(o => String(o) === needle);
 }
 
+// DHCP option 6 may carry several servers: "6,192.168.2.253,192.168.2.254".
+// This app used to keep only the first one, so opening a binding that had two
+// DNS servers showed a single address and the rest was dropped on the next save.
+function parseDNSList(value) {
+	const out = [];
+
+	String(value == null ? '' : value).split(/[\s,]+/).forEach(function(part) {
+		const addr = part.trim();
+
+		if (addr && out.indexOf(addr) === -1)
+			out.push(addr);
+	});
+
+	return out;
+}
+
+// Sorted, de-duplicated form used to compare two option-6 payloads, so that
+// "a,b" and "b,a" reuse the same tag instead of creating a second one.
+function normalizeOption(o) {
+	const p = String(o).split(',');
+	const code = p.shift();
+
+	if (code === '6')
+		return '6,' + p.map(String).sort().join(',');
+
+	return String(o);
+}
+
 function getManagedGatewayFromHost(sid) {
 	const tags = L.toArray(uci.get('dhcp', sid, 'tag'));
-	let managedGw = null, dns = null, hasThirdParty = false;
+	let managedGw = null, dns = [], hasThirdParty = false;
 	for (const tn of tags) {
 		const t = uci.get('dhcp', tn);
 		if (!t) continue;
@@ -224,12 +260,12 @@ function getManagedGatewayFromHost(sid) {
 			// Option 6 does not depend on option 3: a DNS-only binding has a
 			// managed tag carrying just `6,<addr>`.
 			const o6 = opts.find(o => o.match(/^6,/));
-			if (o6) dns = o6.split(',')[1];
+			if (o6) dns = parseDNSList(o6.split(',').slice(1).join(','));
 		} else {
 			hasThirdParty = true;
 		}
 	}
-	if (managedGw || dns) return { mode: 'custom', gw: managedGw, dns: dns };
+	if (managedGw || dns.length) return { mode: 'custom', gw: managedGw, dns: dns };
 	if (hasThirdParty) return { mode: 'other' };
 	return { mode: 'inherit' };
 }
@@ -238,8 +274,11 @@ function getManagedGatewayFromHost(sid) {
 // binding may override only the gateway, only the DNS server, or both.
 function managedTagOptions(gw, dns) {
 	const opts = [];
+	const list = parseDNSList(dns);
+
 	if (gw) opts.push('3,' + gw);
-	if (dns) opts.push('6,' + dns);
+	if (list.length) opts.push('6,' + list.join(','));
+
 	return opts;
 }
 
@@ -249,9 +288,10 @@ function findReusableTag(gw, dns) {
 	for (const t of uci.sections('dhcp', 'tag')) {
 		if (!isManagedTag(t)) continue;
 		if (t.force || t.match_tag || t.networkid || t.instance) continue;
-		const opts = L.toArray(t.dhcp_option).map(String);
-		if (opts.length !== want.length) continue;
-		if (want.every(w => opts.includes(w))) return t['.name'];
+		const opts = L.toArray(t.dhcp_option).map(String).map(normalizeOption).sort();
+		const norm = want.map(normalizeOption).sort();
+		if (opts.length !== norm.length) continue;
+		if (norm.every(function(w, i) { return w === opts[i]; })) return t['.name'];
 	}
 	return null;
 }
@@ -280,10 +320,12 @@ function ensureManagedTag(gw, dns) {
 function readHostOptions(section, section_id) {
 	const gwVal = section.formvalue(section_id, '__gw');
 	const gw = (gwVal && String(gwVal).trim()) ? String(gwVal).trim() : null;
-	let dns = null;
+	let dns = [];
 	if (section.formvalue(section_id, '__gw_dns') === '1') {
 		const typed = String(section.formvalue(section_id, '__dns') || '').trim();
-		dns = typed || gw; // empty means "use the gateway address"
+		// Empty means "use the gateway address"; otherwise every address the
+		// user listed is sent in option 6.
+		dns = typed ? parseDNSList(typed) : (gw ? [gw] : []);
 	}
 	return { gw: gw, dns: dns };
 }
@@ -295,7 +337,7 @@ function setHostGateway(sid, gw, dns) {
 		return t && !isManagedTag(t);
 	});
 
-	if (gw || dns) {
+	if (gw || dns.length) {
 		other.push(ensureManagedTag(gw, dns));
 	}
 
@@ -618,7 +660,7 @@ return view.extend({
 				// A DNS-only binding has no gateway of its own, it still inherits
 				// the system one.
 				const base = info.gw || _t('继承系统');
-				return info.dns ? base + ' + DNS' : base;
+				return (info.dns && info.dns.length) ? base + ' + DNS' : base;
 			}
 			if (info.mode === 'other') return _t('由其他规则决定');
 			return _t('继承系统');
@@ -677,7 +719,7 @@ return view.extend({
 		};
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
-			return (info.mode === 'custom' && info.dns) ? '1' : '0';
+			return (info.mode === 'custom' && info.dns && info.dns.length) ? '1' : '0';
 		};
 
 		// Dedicated DNS server address, shown as a separate block once the
@@ -686,23 +728,28 @@ return view.extend({
 		o.modalonly = true;
 		o.depends('__gw_dns', '1');
 		o.placeholder = _t('与网关相同');
-		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址。留空则使用上方的网关地址；已设置时会显示实际下发的地址。');
+		o.description = _t('该客户端使用的 DNS 服务器 IPv4 地址，可填多个，用逗号或空格分隔（如 192.168.2.253,192.168.2.254）。留空则使用上方的网关地址；已设置时会显示实际下发的全部地址。');
 		o.cfgvalue = function(section_id) {
 			const info = getManagedGatewayFromHost(section_id);
-			if (info.mode !== 'custom' || !info.dns) return '';
-			// Show the address that is actually sent (DHCP option 6), even when it
-			// happens to equal the gateway. Collapsing that case into an empty field
-			// made a configured binding look like the DNS had never been saved.
-			return info.dns;
+			if (info.mode !== 'custom' || !info.dns || !info.dns.length) return '';
+			// Show every address that is actually sent (DHCP option 6), not just the
+			// first one, and even when the only entry equals the gateway: hiding that
+			// case made a configured binding look like the DNS had never been saved.
+			return info.dns.join(',');
 		};
 		o.write = function() {}; // handled in __gw.write
 		o.validate = function(section_id, value) {
-			if (!value) return true;
-			const v = String(value).trim();
-			if (!validation.parseIPv4(v)) return _t('无效的 IPv4 地址');
-			if (ipInSubnet(v, top.lanNet, top.lanMask) &&
-			    isNetworkOrBroadcast(v, top.lanNet, top.lanMask))
-				return _t('不能使用网络地址或广播地址');
+			const list = parseDNSList(value);
+
+			if (list.length === 0) return true;
+
+			for (const v of list) {
+				if (!validation.parseIPv4(v)) return _t('无效的 IPv4 地址');
+				if (ipInSubnet(v, top.lanNet, top.lanMask) &&
+				    isNetworkOrBroadcast(v, top.lanNet, top.lanMask))
+					return _t('不能使用网络地址或广播地址');
+			}
+
 			return true;
 		};
 
